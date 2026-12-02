@@ -1,0 +1,90 @@
+name: Kiko build
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Official NuvioTV tag to build
+        required: true
+        default: "1.2.0-beta.4"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kiko-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      APP_ID: com.nuvio.tv.kiko
+      TAG: ${{ inputs.tag }}
+
+    steps:
+      - name: Check out official source
+        uses: actions/checkout@v4
+        with:
+          repository: NuvioMedia/NuvioTV
+          ref: refs/tags/${{ inputs.tag }}
+
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Apply personal settings
+        run: |
+          gradle_file=app/build.gradle.kts
+          sed -i "s|applicationId = \"com.nuvio.tv\"|applicationId = \"${APP_ID}\"|" "$gradle_file"
+          sed -i "s|\"GITHUB_OWNER\", \"\\\\\"NuvioMedia\\\\\"\"|\"GITHUB_OWNER\", \"\\\\\"${GITHUB_REPOSITORY_OWNER}\\\\\"\"|" "$gradle_file"
+          sed -i "s|\"GITHUB_REPO\", \"\\\\\"NuvioTV\\\\\"\"|\"GITHUB_REPO\", \"\\\\\"${GITHUB_REPOSITORY#*/}\\\\\"\"|" "$gradle_file"
+
+          # Stop if the official file changed and a setting no longer matches.
+          grep -F "applicationId = \"${APP_ID}\"" "$gradle_file"
+          grep -F "\"GITHUB_OWNER\", \"\\\"${GITHUB_REPOSITORY_OWNER}\\\"\"" "$gradle_file"
+          grep -F "\"GITHUB_REPO\", \"\\\"${GITHUB_REPOSITORY#*/}\\\"\"" "$gradle_file"
+
+          # Account sync is off: placeholder server that never resolves.
+          printf '%s\n' \
+            'NUVIO_SUPABASE_URL=https://sync-disabled.invalid' \
+            'NUVIO_SUPABASE_ANON_KEY=disabled' > local.properties
+
+      - name: Restore signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ] || [ -z "$KEYSTORE_PASSWORD" ]; then
+            echo "Add the KEYSTORE_BASE64 and KEYSTORE_PASSWORD secrets." >&2
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+
+      - name: Fetch Usenet libraries
+        run: |
+          python3 native/usenet/scripts/fetch_prebuilts.py
+          python3 native/usenet/scripts/check_prebuilts.py
+
+      - name: Build release APKs
+        env:
+          NUVIO_RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
+          NUVIO_RELEASE_KEY_ALIAS: nuvio
+          NUVIO_RELEASE_KEY_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          NUVIO_RELEASE_STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: ./gradlew :app:assembleFullRelease --stacktrace
+
+      - name: Publish to this repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" app/build/outputs/apk/full/release/*.apk \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$TAG" \
+            --notes "Personal build of official $TAG" \
+            --latest
