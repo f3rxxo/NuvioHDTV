@@ -5,8 +5,11 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.media3.common.MediaItem
@@ -16,6 +19,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerControlView
 import androidx.media3.ui.PlayerView
 import java.io.File
 
@@ -80,6 +84,7 @@ class KikoPlayerActivity : ComponentActivity() {
 
     private var player: ExoPlayer? = null
     private lateinit var playerView: PlayerView
+    private lateinit var controls: PlayerControlView
     private val handler = Handler(Looper.getMainLooper())
     private val saveTick = object : Runnable {
         override fun run() {
@@ -98,13 +103,21 @@ class KikoPlayerActivity : ComponentActivity() {
         val startIndex = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, paths.size - 1)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
+        // NuvioTV replaces the stock PlayerView layout and drops its controller, so the controls are added separately.
         playerView = PlayerView(this).apply {
-            useController = true
-            controllerShowTimeoutMs = 4000
-            isFocusable = true
+            useController = false
+        }
+        controls = PlayerControlView(this).apply {
+            showTimeoutMs = 4000
             setShowSubtitleButton(true)
         }
-        setContentView(playerView)
+        val root = FrameLayout(this)
+        root.addView(playerView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        root.addView(
+            controls,
+            FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM)
+        )
+        setContentView(root)
 
         val exo = ExoPlayer.Builder(
             this,
@@ -112,7 +125,8 @@ class KikoPlayerActivity : ComponentActivity() {
         ).build()
         player = exo
         playerView.player = exo
-        playerView.requestFocus()
+        controls.player = exo
+        controls.show()
 
         exo.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
@@ -192,8 +206,23 @@ class KikoPlayerActivity : ComponentActivity() {
         }
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        playerView.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && !controls.isFullyVisible) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    controls.show()
+                    controls.requestFocus()
+                    return true
+                }
+            }
+        }
+        return controls.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
 
     override fun onStart() {
         super.onStart()
