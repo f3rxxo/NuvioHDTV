@@ -35,6 +35,34 @@ object KikoResume {
     }
 }
 
+/** Keeps the last crash so the file browser can show it on the next start. */
+object KikoCrash {
+    private const val PREFS = "kiko_crash"
+    private const val KEY = "last"
+
+    fun install(context: Context) {
+        val app = context.applicationContext
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            try {
+                app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putString(KEY, android.util.Log.getStackTraceString(error).take(2000))
+                    .commit()
+            } catch (_: Throwable) {
+                // nothing more to do
+            }
+            previous?.uncaughtException(thread, error)
+        }
+    }
+
+    fun last(context: Context): String? =
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+
+    fun clear(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY).apply()
+    }
+}
+
 /** Plays local files with Media3, with the files of the same folder queued as a playlist. */
 @OptIn(UnstableApi::class)
 class KikoPlayerActivity : ComponentActivity() {

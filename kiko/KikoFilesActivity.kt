@@ -42,6 +42,7 @@ class KikoFilesActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        KikoCrash.install(this)
         container = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         setContentView(container)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -151,6 +152,16 @@ class KikoFilesActivity : ComponentActivity() {
             setOnItemClickListener { _, _, position, _ -> onEntryClicked(position) }
         }
         column.addView(title)
+        val crash = KikoCrash.last(this)
+        if (crash != null) {
+            column.addView(TextView(this).apply {
+                setTextColor(Color.parseColor("#FF8A80"))
+                textSize = 12f
+                maxLines = 14
+                text = "Last player error (photo this and send it):\n" + crash
+                setPadding(0, 0, 0, dp(12))
+            })
+        }
         column.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         container.addView(column, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         titleView = title
@@ -235,6 +246,7 @@ class KikoFilesActivity : ComponentActivity() {
     }
 
     private fun playVideo(entry: Entry) {
+        KikoCrash.clear(this)
         val videos = (0 until (adapter?.count ?: 0))
             .mapNotNull { adapter?.getItem(it) }
             .filter { it.kind == Kind.VIDEO && it.file != null }
