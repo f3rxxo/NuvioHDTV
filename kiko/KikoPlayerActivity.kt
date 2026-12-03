@@ -46,13 +46,24 @@ object KikoCrash {
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
                 app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putString(KEY, android.util.Log.getStackTraceString(error).take(2000))
+                    .putString(KEY, rootCauseText(error))
                     .commit()
             } catch (_: Throwable) {
                 // nothing more to do
             }
             previous?.uncaughtException(thread, error)
         }
+    }
+
+    /** The deepest cause is the useful part; the wrappers above it only say "unable to start activity". */
+    private fun rootCauseText(error: Throwable): String {
+        var root = error
+        var guard = 0
+        while (root.cause != null && root.cause !== root && guard < 10) {
+            root = root.cause!!
+            guard++
+        }
+        return android.util.Log.getStackTraceString(root).lines().take(12).joinToString("\n")
     }
 
     fun last(context: Context): String? =
