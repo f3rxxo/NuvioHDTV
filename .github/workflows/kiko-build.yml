@@ -110,42 +110,80 @@ jobs:
           dest=app/src/full/java/com/nuvio/tv/kiko
           mkdir -p "$dest"
           cp kiko-overlay/kiko/*.kt "$dest/"
+          rm -f "$dest/KikoFilesActivity.kt"   # replaced by the screen inside NuvioTV
           ls "$dest"
 
           python3 - <<'PY'
           import pathlib
-          p = pathlib.Path("app/src/full/AndroidManifest.xml")
-          s = p.read_text()
-          assert s.count("<application>") == 1 and s.count("</application>") == 1, "official manifest changed"
-          perms = (
-              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n'
-              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n\n'
+
+          def patch(path, edits):
+              p = pathlib.Path(path)
+              s = p.read_text()
+              for old, new in edits:
+                  assert s.count(old) == 1, f"{path}: official source changed, cannot find: {old[:60]!r}"
+                  s = s.replace(old, new, 1)
+              p.write_text(s)
+
+          # Permissions and the fallback player.
+          patch("app/src/full/AndroidManifest.xml", [
+              ("<application>",
+               '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n'
+               '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n\n'
+               '    <application>'),
+              ("</application>",
+               '        <activity\n'
+               '            android:name=".kiko.KikoPlayerActivity"\n'
+               '            android:exported="false"\n'
+               '            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"\n'
+               '            android:theme="@android:style/Theme.Material.NoActionBar" />\n'
+               '    </application>'),
+          ])
+
+          # The screen, opened from the sidebar and playing through NuvioTV's own player.
+          nav = (
+              "        rootComposable(com.nuvio.tv.kiko.KIKO_ROUTE) {\n"
+              "            com.nuvio.tv.kiko.KikoFilesScreen(\n"
+              "                onPlayInNuvio = { file ->\n"
+              "                    navController.navigate(\n"
+              "                        Screen.Player.createRoute(\n"
+              "                            streamUrl = android.net.Uri.fromFile(file).toString(),\n"
+              "                            title = file.name,\n"
+              "                            filename = file.name,\n"
+              "                            videoSize = file.length()\n"
+              "                        )\n"
+              "                    )\n"
+              "                }\n"
+              "            )\n"
+              "        }\n\n"
           )
-          activities = (
-              '        <activity\n'
-              '            android:name=".kiko.KikoFilesActivity"\n'
-              '            android:exported="true"\n'
-              '            android:label="Local Files"\n'
-              '            android:icon="@mipmap/ic_launcher"\n'
-              '            android:banner="@mipmap/banner"\n'
-              '            android:theme="@android:style/Theme.Material.NoActionBar">\n'
-              '            <intent-filter>\n'
-              '                <action android:name="android.intent.action.MAIN" />\n'
-              '                <category android:name="android.intent.category.LAUNCHER" />\n'
-              '                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />\n'
-              '            </intent-filter>\n'
-              '        </activity>\n'
-              '        <activity\n'
-              '            android:name=".kiko.KikoPlayerActivity"\n'
-              '            android:exported="false"\n'
-              '            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"\n'
-              '            android:theme="@android:style/Theme.Material.NoActionBar" />\n'
+          settings_route = "        rootComposable(Screen.Settings.route) {\n"
+          patch("app/src/main/java/com/nuvio/tv/ui/navigation/NuvioNavHost.kt", [
+              (settings_route, nav + settings_route),
+          ])
+
+          drawer_anchor = (
+              "                            add(\n"
+              "                                DrawerItem(\n"
+              "                                    route = Screen.Settings.route,\n"
           )
-          s = s.replace("<application>", perms + "    <application>", 1)
-          s = s.replace("</application>", activities + "    </application>", 1)
-          p.write_text(s)
+          drawer_new = (
+              "                            add(\n"
+              "                                DrawerItem(\n"
+              "                                    route = com.nuvio.tv.kiko.KIKO_ROUTE,\n"
+              "                                    label = \"Local Files\",\n"
+              "                                    icon = Icons.Default.PlayArrow\n"
+              "                                )\n"
+              "                            )\n"
+          )
+          patch("app/src/main/java/com/nuvio/tv/MainActivity.kt", [
+              ("import androidx.compose.material.icons.filled.Home\n",
+               "import androidx.compose.material.icons.filled.Home\nimport androidx.compose.material.icons.filled.PlayArrow\n"),
+              ("                            add(Screen.Settings.route)\n",
+               "                            add(Screen.Settings.route)\n                            add(com.nuvio.tv.kiko.KIKO_ROUTE)\n"),
+              (drawer_anchor, drawer_new + drawer_anchor),
+          ])
           PY
-          cat app/src/full/AndroidManifest.xml
+          git diff --stat || true
 
       - name: Restore signing key
         if: steps.pick.outputs.build == 'yes'
