@@ -1,13 +1,23 @@
 name: Kiko build
 
+# Builds official NuvioTV as your own app (no account sync) and adds the
+# "Local Files" USB/HDD browser from the kiko/ folder of this repository.
+
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Official NuvioTV tag to build
-        required: true
-        default: "1.2.0-beta.4"
+        description: Official NuvioTV tag to build (leave empty for the newest official release)
+        required: false
+        default: ""
         type: string
+      force:
+        description: Rebuild even if this tag already has a release here (replaces it)
+        required: false
+        default: false
+        type: boolean
+  schedule:
+    - cron: "17 9 * * *"
 
 permissions:
   contents: write
@@ -22,16 +32,49 @@ jobs:
     timeout-minutes: 90
     env:
       APP_ID: com.nuvio.tv.kiko
-      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
 
     steps:
+      - name: Pick the official version
+        id: pick
+        run: |
+          tag="${{ inputs.tag }}"
+          if [ -z "$tag" ]; then
+            tag="$(gh api 'repos/NuvioMedia/NuvioTV/releases?per_page=1' --jq '.[0].tag_name')"
+          fi
+          if [ -z "$tag" ] || [ "$tag" = "null" ]; then
+            echo "Could not find an official release." >&2
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Official version: $tag"
+
+          build="yes"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [ "${{ inputs.force }}" = "true" ]; then
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+            else
+              build="no"
+              echo "Release $tag already exists here. Nothing to do."
+            fi
+          fi
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
       - name: Check out official source
+        if: steps.pick.outputs.build == 'yes'
         uses: actions/checkout@v4
         with:
           repository: NuvioMedia/NuvioTV
-          ref: refs/tags/${{ inputs.tag }}
+          ref: refs/tags/${{ steps.pick.outputs.tag }}
+
+      - name: Check out your add-ons
+        if: steps.pick.outputs.build == 'yes'
+        uses: actions/checkout@v4
+        with:
+          path: kiko-overlay
 
       - name: Set up Java
+        if: steps.pick.outputs.build == 'yes'
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -39,11 +82,17 @@ jobs:
           cache: gradle
 
       - name: Apply personal settings
+        if: steps.pick.outputs.build == 'yes'
         run: |
           gradle_file=app/build.gradle.kts
           sed -i "s|applicationId = \"com.nuvio.tv\"|applicationId = \"${APP_ID}\"|" "$gradle_file"
           sed -i "s|\"GITHUB_OWNER\", \"\\\\\"NuvioMedia\\\\\"\"|\"GITHUB_OWNER\", \"\\\\\"${GITHUB_REPOSITORY_OWNER}\\\\\"\"|" "$gradle_file"
           sed -i "s|\"GITHUB_REPO\", \"\\\\\"NuvioTV\\\\\"\"|\"GITHUB_REPO\", \"\\\\\"${GITHUB_REPOSITORY#*/}\\\\\"\"|" "$gradle_file"
+
+          # A rebuild of the same official version must still install over the old one.
+          run_suffix="$(printf '%04d' "${{ github.run_number }}")"
+          sed -i -E "0,/versionCode = ([0-9]+)/s||versionCode = \1${run_suffix}|" "$gradle_file"
+          grep -E "versionCode = [0-9]{8}$" "$gradle_file"
 
           # Stop if the official file changed and a setting no longer matches.
           grep -F "applicationId = \"${APP_ID}\"" "$gradle_file"
@@ -55,7 +104,51 @@ jobs:
             'NUVIO_SUPABASE_URL=https://sync-disabled.invalid' \
             'NUVIO_SUPABASE_ANON_KEY=disabled' > local.properties
 
+      - name: Add the Local Files browser
+        if: steps.pick.outputs.build == 'yes'
+        run: |
+          dest=app/src/full/java/com/nuvio/tv/kiko
+          mkdir -p "$dest"
+          cp kiko-overlay/kiko/*.kt "$dest/"
+          ls "$dest"
+
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("app/src/full/AndroidManifest.xml")
+          s = p.read_text()
+          assert s.count("<application>") == 1 and s.count("</application>") == 1, "official manifest changed"
+          perms = (
+              '    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />\n'
+              '    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />\n\n'
+          )
+          activities = (
+              '        <activity\n'
+              '            android:name=".kiko.KikoFilesActivity"\n'
+              '            android:exported="true"\n'
+              '            android:label="Local Files"\n'
+              '            android:icon="@mipmap/ic_launcher"\n'
+              '            android:banner="@mipmap/banner"\n'
+              '            android:theme="@android:style/Theme.Material.NoActionBar">\n'
+              '            <intent-filter>\n'
+              '                <action android:name="android.intent.action.MAIN" />\n'
+              '                <category android:name="android.intent.category.LAUNCHER" />\n'
+              '                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />\n'
+              '            </intent-filter>\n'
+              '        </activity>\n'
+              '        <activity\n'
+              '            android:name=".kiko.KikoPlayerActivity"\n'
+              '            android:exported="false"\n'
+              '            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"\n'
+              '            android:theme="@android:style/Theme.Material.NoActionBar" />\n'
+          )
+          s = s.replace("<application>", perms + "    <application>", 1)
+          s = s.replace("</application>", activities + "    </application>", 1)
+          p.write_text(s)
+          PY
+          cat app/src/full/AndroidManifest.xml
+
       - name: Restore signing key
+        if: steps.pick.outputs.build == 'yes'
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -67,11 +160,13 @@ jobs:
           printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
 
       - name: Fetch Usenet libraries
+        if: steps.pick.outputs.build == 'yes'
         run: |
           python3 native/usenet/scripts/fetch_prebuilts.py
           python3 native/usenet/scripts/check_prebuilts.py
 
       - name: Build release APKs
+        if: steps.pick.outputs.build == 'yes'
         env:
           NUVIO_RELEASE_STORE_FILE: ${{ runner.temp }}/release.jks
           NUVIO_RELEASE_KEY_ALIAS: nuvio
@@ -80,11 +175,11 @@ jobs:
         run: ./gradlew :app:assembleFullRelease --stacktrace
 
       - name: Publish to this repository
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: steps.pick.outputs.build == 'yes'
         run: |
-          gh release create "$TAG" app/build/outputs/apk/full/release/*.apk \
+          tag="${{ steps.pick.outputs.tag }}"
+          gh release create "$tag" app/build/outputs/apk/full/release/*.apk \
             --repo "$GITHUB_REPOSITORY" \
-            --title "$TAG" \
-            --notes "Personal build of official $TAG" \
+            --title "$tag" \
+            --notes "Personal build of official $tag with Local Files" \
             --latest
