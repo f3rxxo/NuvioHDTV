@@ -42,22 +42,25 @@ object KikoPlayback {
 
     fun displayName(file: File): String = file.nameWithoutExtension.replace('_', ' ').trim().ifEmpty { file.name }
 
-    /** Route of NuvioTV's player for a local file. */
+    /** Route of NuvioTV's player for a local file. A null [name] falls back to the file name. */
     fun route(
         file: File,
-        thumbnail: String?,
+        name: String? = null,
+        poster: String? = null,
+        backdrop: String? = null,
         startFromBeginning: Boolean = false,
         returnToHome: Boolean = false
     ): String {
         val id = contentId(file)
+        val shownName = name?.takeIf { it.isNotBlank() } ?: displayName(file)
         return Screen.Player.createRoute(
             streamUrl = Uri.fromFile(file).toString(),
-            title = displayName(file),
+            title = shownName,
             contentId = id,
             contentType = "movie",
-            contentName = displayName(file),
-            poster = thumbnail,
-            backdrop = thumbnail,
+            contentName = shownName,
+            poster = poster ?: backdrop,
+            backdrop = backdrop ?: poster,
             videoId = id,
             filename = file.name,
             videoSize = file.length(),

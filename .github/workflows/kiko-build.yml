@@ -83,6 +83,8 @@ jobs:
 
       - name: Apply personal settings
         if: steps.pick.outputs.build == 'yes'
+        env:
+          TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
         run: |
           gradle_file=app/build.gradle.kts
           sed -i "s|applicationId = \"com.nuvio.tv\"|applicationId = \"${APP_ID}\"|" "$gradle_file"
@@ -102,7 +104,9 @@ jobs:
           # Account sync is off: placeholder server that never resolves.
           printf '%s\n' \
             'NUVIO_SUPABASE_URL=https://sync-disabled.invalid' \
-            'NUVIO_SUPABASE_ANON_KEY=disabled' > local.properties
+            'NUVIO_SUPABASE_ANON_KEY=disabled' \
+            "TMDB_API_KEY=${TMDB_API_KEY}" > local.properties
+          if [ -z "$TMDB_API_KEY" ]; then echo "No TMDB_API_KEY secret: TMDB metadata stays off."; fi
 
       - name: Add the Local Files browser
         if: steps.pick.outputs.build == 'yes'
@@ -137,8 +141,10 @@ jobs:
           nav = (
               "        rootComposable(com.nuvio.tv.kiko.KIKO_ROUTE) {\n"
               "            com.nuvio.tv.kiko.KikoFilesScreen(\n"
-              "                onPlay = { file, thumbnail ->\n"
-              "                    navController.navigate(com.nuvio.tv.kiko.KikoPlayback.route(file, thumbnail))\n"
+              "                onPlay = { file, name, poster, backdrop ->\n"
+              "                    navController.navigate(\n"
+              "                        com.nuvio.tv.kiko.KikoPlayback.route(file = file, name = name, poster = poster, backdrop = backdrop)\n"
+              "                    )\n"
               "                }\n"
               "            )\n"
               "        }\n\n"
@@ -149,7 +155,9 @@ jobs:
               "                    is ContinueWatchingItem.InProgress -> if (com.nuvio.tv.kiko.KikoPlayback.isLocal(item.progress.contentId)) {\n"
               "                        com.nuvio.tv.kiko.KikoPlayback.route(\n"
               "                            file = com.nuvio.tv.kiko.KikoPlayback.fileFor(item.progress.contentId),\n"
-              "                            thumbnail = item.progress.poster ?: item.progress.backdrop,\n"
+              "                            name = item.progress.name,\n"
+              "                            poster = item.progress.poster,\n"
+              "                            backdrop = item.progress.backdrop,\n"
               "                            startFromBeginning = startFromBeginning,\n"
               "                            returnToHome = true\n"
               "                        )\n"

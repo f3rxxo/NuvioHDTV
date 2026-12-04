@@ -25,9 +25,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Eject
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderSpecial
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SdStorage
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Usb
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -66,6 +68,9 @@ private sealed class FileRow(val key: String) {
     class Folder(val dir: File) : FileRow("dir:" + dir.absolutePath)
     class Video(val file: File) : FileRow("file:" + file.absolutePath)
     class Message(val text: String) : FileRow("message")
+
+    /** Library actions: "open", "scan" and "setroot". */
+    class Action(val id: String, val title: String, val icon: ImageVector) : FileRow("action:$id")
 }
 
 private val VIDEO_EXTENSIONS = setOf(
@@ -157,30 +162,41 @@ private fun storageDrives(context: Context): List<FileRow.Drive> {
     return out
 }
 
-private fun buildRows(context: Context, dir: File?, drives: List<FileRow.Drive>): List<FileRow> {
+private fun buildRows(dir: File?, drives: List<FileRow.Drive>, library: File?): List<FileRow> {
     val rows = ArrayList<FileRow>()
     if (dir == null) {
+        if (KikoMetadata.hasKey && library != null) {
+            rows.add(FileRow.Action("open", "Open library", Icons.Default.FolderSpecial))
+            rows.add(FileRow.Action("scan", "Scan library for metadata", Icons.Default.Sync))
+        }
         for (drive in drives) {
             rows.add(drive)
             if (drive.removable) rows.add(FileRow.Eject(drive.label, drive.dir))
         }
-        if (rows.isEmpty()) rows.add(FileRow.Message("No storage found. Plug in the drive and come back."))
+        if (drives.isEmpty()) rows.add(FileRow.Message("No storage found. Plug in the drive and come back."))
         return rows
     }
     val isDriveRoot = drives.any { it.dir == dir }
     rows.add(FileRow.Up(if (isDriveRoot) null else dir.parentFile))
-    val children = try { dir.listFiles() } catch (_: SecurityException) { null }
-    if (children == null) {
+    if (KikoMetadata.hasKey) {
+        if (library != null && dir == library) {
+            rows.add(FileRow.Action("scan", "Scan library for metadata", Icons.Default.Sync))
+        } else {
+            rows.add(FileRow.Action("setroot", "Use this folder as the library", Icons.Default.FolderSpecial))
+        }
+    }
+    val listed = try { dir.listFiles() } catch (_: SecurityException) { null }
+    if (listed == null) {
         rows.add(FileRow.Message("This folder cannot be read."))
         return rows
     }
-    children.filter { it.isDirectory && !it.name.startsWith(".") }
+    listed.filter { it.isDirectory && !it.name.startsWith(".") }
         .sortedWith(Comparator { a, b -> naturalCompare(a.name, b.name) })
         .forEach { rows.add(FileRow.Folder(it)) }
-    children.filter { it.isFile && it.extension.lowercase() in VIDEO_EXTENSIONS }
+    val videos = listed.filter { it.isFile && it.extension.lowercase() in VIDEO_EXTENSIONS }
         .sortedWith(Comparator { a, b -> naturalCompare(a.name, b.name) })
-        .forEach { rows.add(FileRow.Video(it)) }
-    if (rows.size == 1) rows.add(FileRow.Message("No video files in this folder."))
+    videos.forEach { rows.add(FileRow.Video(it)) }
+    if (rows.none { it is FileRow.Folder || it is FileRow.Video }) rows.add(FileRow.Message("No video files in this folder."))
     return rows
 }
 
@@ -215,17 +231,21 @@ private fun naturalCompare(a: String, b: String): Int {
 
 /**
  * Local Files inside NuvioTV, built from the same rows as the settings screens. [onPlay] receives the
- * file and a thumbnail address for its Continue Watching card.
+ * file with the name and pictures for its Continue Watching card.
  */
 @Composable
-fun KikoFilesScreen(onPlay: (File, String?) -> Unit) {
+fun KikoFilesScreen(onPlay: (file: File, name: String?, poster: String?, backdrop: String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var access by remember { mutableStateOf(hasAccess(context)) }
     var reload by remember { mutableIntStateOf(0) }
+    var libraryVersion by remember { mutableIntStateOf(0) }
+    var metaVersion by remember { mutableIntStateOf(0) }
     var currentDir by remember { mutableStateOf<File?>(null) }
     var focusKey by remember { mutableStateOf<String?>(null) }
     var preparing by remember { mutableStateOf(false) }
+    var scanning by remember { mutableStateOf(false) }
+    var scanText by remember { mutableStateOf<String?>(null) }
 
     DisposableEffect(context) {
         val owner = findActivity(context) as? LifecycleOwner
@@ -240,8 +260,11 @@ fun KikoFilesScreen(onPlay: (File, String?) -> Unit) {
         onDispose { owner?.lifecycle?.removeObserver(observer) }
     }
 
+    val library = remember(libraryVersion) { KikoMetadata.root(context) }
     val drives = remember(access, reload) { if (access) storageDrives(context) else emptyList() }
-    val rows = remember(access, reload, currentDir) { if (access) buildRows(context, currentDir, drives) else emptyList() }
+    val rows = remember(access, reload, currentDir, libraryVersion) {
+        if (access) buildRows(currentDir, drives, library) else emptyList()
+    }
 
     BackHandler(enabled = currentDir != null) {
         val dir = currentDir
@@ -257,13 +280,38 @@ fun KikoFilesScreen(onPlay: (File, String?) -> Unit) {
 
     LaunchedEffect(rows) {
         if (rows.isEmpty()) return@LaunchedEffect
-        val index = rows.indexOfFirst { it.key == focusKey }.let { if (it < 0) 0 else it }
+        val wanted = rows.indexOfFirst { it.key == focusKey }
+        val index = if (wanted >= 0) wanted else rows.indexOfFirst { it !is FileRow.Message }.coerceAtLeast(0)
         listState.scrollToItem(index)
         delay(60)
         try {
             requesters[rows[index].key]?.requestFocus()
         } catch (_: Exception) {
             // the row may not be on screen yet
+        }
+    }
+
+    fun startScan(root: File) {
+        if (scanning) return
+        scanning = true
+        scanText = "Starting…"
+        scope.launch {
+            try {
+                val matched = withContext(Dispatchers.IO) {
+                    KikoMetadata.scan(
+                        context = context,
+                        root = root,
+                        onProgress = { done, total, found -> scanText = "Matched $found of $done checked ($total to check)" },
+                        isActive = { true }
+                    )
+                }
+                scanText = "Done: $matched new titles matched"
+            } catch (e: Exception) {
+                scanText = "Scan stopped: " + (e.message ?: e.javaClass.simpleName)
+            } finally {
+                scanning = false
+                metaVersion++
+            }
         }
     }
 
@@ -277,6 +325,8 @@ fun KikoFilesScreen(onPlay: (File, String?) -> Unit) {
             subtitle = when {
                 !access -> "Allow file access to browse your drives"
                 currentDir != null -> currentDir!!.absolutePath
+                !KikoMetadata.hasKey -> "Drives connected to this device"
+                library != null -> "Library: " + library.absolutePath
                 else -> "Drives connected to this device"
             }
         )
@@ -352,23 +402,71 @@ fun KikoFilesScreen(onPlay: (File, String?) -> Unit) {
                         leadingIcon = Icons.Default.Folder,
                         modifier = rowModifier
                     )
-                    is FileRow.Video -> SettingsActionRow(
-                        title = row.file.name,
-                        subtitle = Formatter.formatFileSize(context, row.file.length()),
+                    is FileRow.Action -> SettingsActionRow(
+                        title = row.title,
+                        subtitle = when (row.id) {
+                            "open" -> library?.absolutePath
+                            "scan" -> scanText ?: "Looks up titles, posters and episode names on TMDB"
+                            else -> "Choose where your movies and shows live, then scan it for TMDB metadata"
+                        },
                         onClick = {
-                            if (!preparing) {
-                                preparing = true
-                                scope.launch {
-                                    val thumbnail = withContext(Dispatchers.IO) { KikoPlayback.thumbnail(context, row.file) }
-                                    preparing = false
-                                    onPlay(row.file, thumbnail)
+                            when (row.id) {
+                                "open" -> {
+                                    focusKey = null
+                                    if (library != null && library.exists()) currentDir = library
+                                    else Toast.makeText(context, "The library folder is not available", Toast.LENGTH_SHORT).show()
+                                }
+                                "scan" -> {
+                                    val root = library
+                                    if (root != null && root.exists()) startScan(root)
+                                    else Toast.makeText(context, "The library folder is not available", Toast.LENGTH_SHORT).show()
+                                }
+                                "setroot" -> {
+                                    val dir = currentDir
+                                    if (dir != null) {
+                                        KikoMetadata.setRoot(context, dir)
+                                        libraryVersion++
+                                        Toast.makeText(context, "Library set. Choose Scan library for metadata.", Toast.LENGTH_LONG).show()
+                                    }
                                 }
                             }
                         },
-                        trailingIcon = Icons.Default.PlayArrow,
-                        leadingIcon = Icons.Default.Movie,
+                        leadingIcon = row.icon,
                         modifier = rowModifier
                     )
+                    is FileRow.Video -> {
+                        val meta = remember(row.file, metaVersion) { KikoMetadata.cached(context, row.file) }
+                        SettingsActionRow(
+                            title = meta?.label() ?: row.file.name,
+                            subtitle = (if (meta != null) row.file.name + " · " else "") +
+                                Formatter.formatFileSize(context, row.file.length()),
+                            onClick = {
+                                if (!preparing) {
+                                    preparing = true
+                                    scope.launch {
+                                        try {
+                                            val found = withContext(Dispatchers.IO) { KikoMetadata.getOrLookup(context, row.file) }
+                                            val frame = if (found?.poster == null && found?.backdrop == null) {
+                                                withContext(Dispatchers.IO) { KikoPlayback.thumbnail(context, row.file) }
+                                            } else null
+                                            metaVersion++
+                                            onPlay(
+                                                row.file,
+                                                found?.cardName(),
+                                                found?.poster ?: frame,
+                                                found?.backdrop ?: found?.poster ?: frame
+                                            )
+                                        } finally {
+                                            preparing = false
+                                        }
+                                    }
+                                }
+                            },
+                            trailingIcon = Icons.Default.PlayArrow,
+                            leadingIcon = Icons.Default.Movie,
+                            modifier = rowModifier
+                        )
+                    }
                     is FileRow.Message -> SettingsActionRow(
                         title = row.text,
                         subtitle = null,
