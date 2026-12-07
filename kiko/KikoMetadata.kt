@@ -12,14 +12,14 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * TMDB metadata for local files: filename parsing, TMDB lookups, a small on-device cache and a
- * library folder that can be scanned in one go.
+ * TMDB metadata for local files: filename parsing, TMDB lookups (with the IMDb id NuvioTV uses for
+ * its own titles), a small on-device cache and a library folder that can be scanned in one go.
  */
 object KikoMetadata {
     private const val IMAGE_BASE = "https://image.tmdb.org/t/p/"
     private const val PREFS = "kiko_library"
     private const val KEY_ROOT = "root"
-    private const val CACHE_FILE = "kiko_metadata.json"
+    private const val CACHE_FILE = "kiko_metadata_v2.json"
     private val VIDEO_EXTENSIONS = setOf(
         "mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "mts", "wmv", "webm",
         "mpg", "mpeg", "flv", "3gp", "ogv", "vob"
@@ -34,7 +34,8 @@ object KikoMetadata {
         val backdrop: String?,
         val season: Int?,
         val episode: Int?,
-        val episodeTitle: String?
+        val episodeTitle: String?,
+        val imdbId: String?
     ) {
         val isEpisode: Boolean get() = season != null && episode != null
 
@@ -47,7 +48,7 @@ object KikoMetadata {
             else -> title
         }
 
-        /** Text for the Continue Watching card. */
+        /** Text for a Continue Watching card that has no series entry behind it. */
         fun cardName(): String = if (isEpisode) "$title ${code()}" else title
 
         fun toJson(): JSONObject = JSONObject().apply {
@@ -60,6 +61,7 @@ object KikoMetadata {
             put("season", season ?: JSONObject.NULL)
             put("episode", episode ?: JSONObject.NULL)
             put("episodeTitle", episodeTitle ?: JSONObject.NULL)
+            put("imdbId", imdbId ?: JSONObject.NULL)
         }
 
         companion object {
@@ -72,7 +74,8 @@ object KikoMetadata {
                 backdrop = o.optStringOrNull("backdrop"),
                 season = if (o.isNull("season")) null else o.optInt("season"),
                 episode = if (o.isNull("episode")) null else o.optInt("episode"),
-                episodeTitle = o.optStringOrNull("episodeTitle")
+                episodeTitle = o.optStringOrNull("episodeTitle"),
+                imdbId = o.optStringOrNull("imdbId")
             )
         }
     }
@@ -120,6 +123,22 @@ object KikoMetadata {
         return cache[file.absolutePath]?.takeIf { it.matched }
     }
 
+    /**
+     * The readable local file for a title that was matched to this IMDb id (and season/episode), if the
+     * drive is plugged in. This is how Continue Watching entries made by NuvioTV find the local copy.
+     */
+    @Synchronized
+    fun findFile(context: Context, imdbId: String, season: Int?, episode: Int?): File? {
+        ensureLoaded(context)
+        for ((path, meta) in cache) {
+            if (!meta.matched || meta.imdbId != imdbId) continue
+            if (meta.season != season || meta.episode != episode) continue
+            val file = File(path)
+            if (file.isFile && file.canRead()) return file
+        }
+        return null
+    }
+
     @Synchronized
     private fun put(context: Context, file: File, meta: Meta) {
         ensureLoaded(context)
@@ -141,7 +160,7 @@ object KikoMetadata {
     }
 
     @Synchronized
-    fun isKnown(context: Context, file: File): Boolean {
+    private fun isKnown(context: Context, file: File): Boolean {
         ensureLoaded(context)
         return cache[file.absolutePath]?.matched == true
     }
@@ -156,7 +175,7 @@ object KikoMetadata {
         val executor = Executors.newSingleThreadExecutor()
         return try {
             val job = executor.submit<Meta?> { lookup(file, Lookup()) }
-            val meta = job.get(5, TimeUnit.SECONDS)
+            val meta = job.get(8, TimeUnit.SECONDS)
             if (meta != null) {
                 put(context, file, meta)
                 flush(context)
@@ -215,11 +234,12 @@ object KikoMetadata {
 
     // ---------- filename parsing ----------
 
-    class Parsed(val title: String, val year: Int?, val season: Int?, val episode: Int?)
+    class Parsed(val title: String, val year: Int?, val season: Int?, val episode: Int?, val imdbId: String?)
 
     private val EPISODE = Regex("""(?i)(?<![a-z0-9])s(\d{1,2})[ ._-]?e(\d{1,3})""")
     private val EPISODE_X = Regex("""(?i)(?<![a-z0-9])(\d{1,2})x(\d{2,3})(?![a-z0-9])""")
     private val YEAR = Regex("""(?<![0-9])((?:19|20)\d{2})(?![0-9])""")
+    private val IMDB_ID = Regex("""(?i)(?<![a-z0-9])(tt\d{7,9})(?![0-9])""")
     private val SEASON_FOLDER = Regex("""(?i)^(season ?\d+|s\d+|specials?)$""")
     private val JUNK = Regex(
         """(?i)(?<![a-z0-9])(2160p|1080p|1080i|720p|480p|4k|uhd|blu ?ray|brrip|bdrip|bdremux|remux|web ?dl|webrip|web|hdtv|""" +
@@ -227,12 +247,13 @@ object KikoMetadata {
             """extended|unrated|remastered|imax|multi|dual)(?![a-z0-9])"""
     )
 
-    /** Cuts release tags and the year off a name and returns the title with the year, if any. */
+    /** Cuts release tags, IMDb ids and the year off a name and returns the title with the year, if any. */
     private fun cleanTitle(raw: String): Pair<String, Int?> {
         var text = raw.replace('.', ' ').replace('_', ' ')
         val junkAt = JUNK.find(text)?.range?.first ?: text.length
+        val imdbAt = IMDB_ID.find(text)?.range?.first ?: text.length
         val yearMatch = YEAR.findAll(text).lastOrNull { it.range.first > 0 && it.range.first <= junkAt }
-        val cutAt = minOf(junkAt, yearMatch?.range?.first ?: text.length)
+        val cutAt = minOf(junkAt, imdbAt, yearMatch?.range?.first ?: text.length)
         text = text.substring(0, cutAt)
         text = text.replace(Regex("""[\[\]()]"""), " ").replace(Regex("""\s+"""), " ").trim(' ', '-')
         return text to yearMatch?.groupValues?.get(1)?.toIntOrNull()
@@ -262,12 +283,29 @@ object KikoMetadata {
         } else if (year == null && match == null) {
             file.parentFile?.let { year = cleanTitle(it.name).second }
         }
-        return Parsed(title, year, season, episode)
+        // An IMDb id in the file or folder names, such as "Movie (2019) [tt1234567]", is the surest match.
+        var imdb: String? = IMDB_ID.find(file.name)?.groupValues?.get(1)
+        var folder = file.parentFile
+        var depth = 0
+        while (imdb == null && folder != null && depth < 2) {
+            imdb = IMDB_ID.find(folder.name)?.groupValues?.get(1)
+            folder = folder.parentFile
+            depth++
+        }
+        return Parsed(title, year, season, episode, imdb?.lowercase())
     }
 
     // ---------- TMDB ----------
 
-    private class Show(val id: Int, val name: String, val year: String?, val overview: String?, val poster: String?, val backdrop: String?)
+    private class Show(
+        val id: Int,
+        val name: String,
+        val year: String?,
+        val overview: String?,
+        val poster: String?,
+        val backdrop: String?,
+        val imdbId: String?
+    )
 
     class Lookup {
         internal val shows = HashMap<String, Any?>()
@@ -297,20 +335,46 @@ object KikoMetadata {
 
     private fun yearOf(date: String?): String? = date?.takeIf { it.length >= 4 }?.substring(0, 4)
 
-    private fun first(json: JSONObject): JSONObject? {
-        val results: JSONArray = json.optJSONArray("results") ?: return null
+    private fun first(json: JSONObject, name: String = "results"): JSONObject? {
+        val results: JSONArray = json.optJSONArray(name) ?: return null
         return if (results.length() > 0) results.optJSONObject(0) else null
     }
 
     /** Returns null when TMDB could not be reached, so the file is tried again next time. */
     private fun lookup(file: File, state: Lookup): Meta? {
         val parsed = parse(file)
+        if (parsed.imdbId != null) {
+            val found = getJson("find/${parsed.imdbId}", mapOf("external_source" to "imdb_id")) ?: return null
+            val movie = first(found, "movie_results")
+            if (movie != null && parsed.season == null) return movieMeta(movie, parsed.imdbId)
+            val tv = first(found, "tv_results")
+            if (tv != null && parsed.season != null && parsed.episode != null) {
+                val show = showFrom(tv, parsed.imdbId)
+                return episodeMeta(parsed, show, state)
+            }
+        }
         if (parsed.title.isBlank()) return unmatched(parsed)
         return if (parsed.season != null && parsed.episode != null) lookupEpisode(parsed, state) else lookupMovie(parsed)
     }
 
     private fun unmatched(parsed: Parsed) =
-        Meta(false, parsed.title, parsed.year?.toString(), null, null, null, parsed.season, parsed.episode, null)
+        Meta(false, parsed.title, parsed.year?.toString(), null, null, null, parsed.season, parsed.episode, null, null)
+
+    private fun movieMeta(hit: JSONObject, knownImdb: String?): Meta {
+        val imdb = knownImdb ?: getJson("movie/${hit.optInt("id")}", emptyMap())?.optStringOrNull("imdb_id")
+        return Meta(
+            matched = true,
+            title = hit.optString("title"),
+            year = yearOf(hit.optString("release_date")),
+            overview = hit.optStringOrNull("overview"),
+            poster = image(hit.optStringOrNull("poster_path"), "w500"),
+            backdrop = image(hit.optStringOrNull("backdrop_path"), "w780"),
+            season = null,
+            episode = null,
+            episodeTitle = null,
+            imdbId = imdb
+        )
+    }
 
     private fun lookupMovie(parsed: Parsed): Meta? {
         val params = LinkedHashMap<String, String>()
@@ -324,16 +388,20 @@ object KikoMetadata {
             hit = first(json)
         }
         if (hit == null) return unmatched(parsed)
-        return Meta(
-            matched = true,
-            title = hit.optString("title", parsed.title),
-            year = yearOf(hit.optString("release_date")),
+        return movieMeta(hit, null)
+    }
+
+    private fun showFrom(hit: JSONObject, knownImdb: String?): Show {
+        val id = hit.optInt("id")
+        val imdb = knownImdb ?: getJson("tv/$id/external_ids", emptyMap())?.optStringOrNull("imdb_id")
+        return Show(
+            id = id,
+            name = hit.optString("name"),
+            year = yearOf(hit.optString("first_air_date")),
             overview = hit.optStringOrNull("overview"),
             poster = image(hit.optStringOrNull("poster_path"), "w500"),
             backdrop = image(hit.optStringOrNull("backdrop_path"), "w780"),
-            season = null,
-            episode = null,
-            episodeTitle = null
+            imdbId = imdb
         )
     }
 
@@ -345,19 +413,13 @@ object KikoMetadata {
             if (parsed.year != null) params["first_air_date_year"] = parsed.year.toString()
             val json = getJson("search/tv", params) ?: return null
             val hit = first(json)
-            state.shows[showKey] = hit?.let {
-                Show(
-                    id = it.optInt("id"),
-                    name = it.optString("name", parsed.title),
-                    year = yearOf(it.optString("first_air_date")),
-                    overview = it.optStringOrNull("overview"),
-                    poster = image(it.optStringOrNull("poster_path"), "w500"),
-                    backdrop = image(it.optStringOrNull("backdrop_path"), "w780")
-                )
-            }
+            state.shows[showKey] = hit?.let { showFrom(it, null) }
         }
         val show = state.shows[showKey] as? Show ?: return unmatched(parsed)
+        return episodeMeta(parsed, show, state)
+    }
 
+    private fun episodeMeta(parsed: Parsed, show: Show, state: Lookup): Meta {
         val seasonKey = "${show.id}|${parsed.season}"
         if (!state.seasons.containsKey(seasonKey)) {
             state.seasons[seasonKey] = getJson("tv/${show.id}/season/${parsed.season}", emptyMap())
@@ -382,7 +444,8 @@ object KikoMetadata {
             backdrop = image(episodeJson?.optStringOrNull("still_path"), "w780") ?: show.backdrop,
             season = parsed.season,
             episode = parsed.episode,
-            episodeTitle = episodeJson?.optStringOrNull("name")
+            episodeTitle = episodeJson?.optStringOrNull("name"),
+            imdbId = show.imdbId
         )
     }
 }

@@ -15,11 +15,20 @@ import java.util.concurrent.TimeUnit
 /**
  * Glue between local files and NuvioTV's own player and Continue Watching list.
  *
- * A local file is stored as an ordinary movie whose id is "kikolocal_" followed by its path, so the
- * existing watch-progress code saves, resumes and lists it like any other title.
+ * A file that TMDB matched is saved under its IMDb id, exactly like a title from an addon: movies as
+ * movies, episodes as series entries with "tt1234567:season:episode" ids. A file without a match gets
+ * an id of its own ("kikolocal_" plus its path), so it still shows up in Continue Watching.
  */
 object KikoPlayback {
     private const val PREFIX = "kikolocal_"
+
+    @Volatile
+    private var appContext: Context? = null
+
+    /** Called once from the navigation host so Continue Watching cards can find local files. */
+    fun attach(context: Context) {
+        appContext = context.applicationContext
+    }
 
     fun contentId(file: File): String =
         PREFIX + Base64.encodeToString(
@@ -32,36 +41,90 @@ object KikoPlayback {
     fun fileFor(contentId: String): File =
         File(String(Base64.decode(contentId.removePrefix(PREFIX), Base64.URL_SAFE), Charsets.UTF_8))
 
-    /** True while the file can be read, so a card for an unplugged drive says "unavailable". */
-    fun isAvailable(contentId: String): Boolean =
+    private fun isAvailable(contentId: String): Boolean =
         try {
             fileFor(contentId).let { it.isFile && it.canRead() }
         } catch (_: Exception) {
             false
         }
 
+    /** The local file behind a Continue Watching entry, or null when the entry is not a local one. */
+    private fun resolve(contentId: String, season: Int?, episode: Int?): File? {
+        if (isLocal(contentId)) return fileFor(contentId)
+        if (!contentId.startsWith("tt")) return null
+        val context = appContext ?: return null
+        return KikoMetadata.findFile(context, contentId, season, episode)
+    }
+
+    /**
+     * True or false for entries that belong to a local file (false while its drive is unplugged), and
+     * null for every other entry, which then follows NuvioTV's normal addon check.
+     */
+    fun localAvailability(contentId: String, season: Int?, episode: Int?): Boolean? {
+        if (isLocal(contentId)) return isAvailable(contentId)
+        return if (resolve(contentId, season, episode) != null) true else null
+    }
+
+    /** Player route for a Continue Watching entry that has a local file, or null to search addons as usual. */
+    fun localRoute(
+        contentId: String,
+        season: Int?,
+        episode: Int?,
+        name: String?,
+        poster: String?,
+        backdrop: String?,
+        startFromBeginning: Boolean,
+        returnToHome: Boolean
+    ): String? {
+        val file = resolve(contentId, season, episode) ?: return null
+        val meta = appContext?.let { KikoMetadata.cached(it, file) }
+        return route(
+            file = file,
+            meta = meta,
+            name = name,
+            poster = poster,
+            backdrop = backdrop,
+            startFromBeginning = startFromBeginning,
+            returnToHome = returnToHome
+        )
+    }
+
     fun displayName(file: File): String = file.nameWithoutExtension.replace('_', ' ').trim().ifEmpty { file.name }
 
-    /** Route of NuvioTV's player for a local file. A null [name] falls back to the file name. */
+    /** Route of NuvioTV's player for a local file. */
     fun route(
         file: File,
+        meta: KikoMetadata.Meta? = null,
         name: String? = null,
         poster: String? = null,
         backdrop: String? = null,
         startFromBeginning: Boolean = false,
         returnToHome: Boolean = false
     ): String {
-        val id = contentId(file)
-        val shownName = name?.takeIf { it.isNotBlank() } ?: displayName(file)
+        val imdb = meta?.imdbId
+        val isSeries = imdb != null && meta.isEpisode
+        val id = imdb ?: contentId(file)
+        val videoId = if (isSeries) "$imdb:${meta?.season}:${meta?.episode}" else id
+        val shownName = when {
+            isSeries -> meta?.title
+            imdb != null -> meta?.title
+            else -> meta?.cardName()
+        } ?: name?.takeIf { it.isNotBlank() } ?: displayName(file)
+        val shownPoster = meta?.poster ?: poster ?: backdrop
+        val shownBackdrop = meta?.backdrop ?: backdrop ?: poster
         return Screen.Player.createRoute(
             streamUrl = Uri.fromFile(file).toString(),
             title = shownName,
+            year = meta?.year,
             contentId = id,
-            contentType = "movie",
+            contentType = if (isSeries) "series" else "movie",
             contentName = shownName,
-            poster = poster ?: backdrop,
-            backdrop = backdrop ?: poster,
-            videoId = id,
+            poster = shownPoster,
+            backdrop = shownBackdrop,
+            videoId = videoId,
+            season = if (isSeries) meta?.season else null,
+            episode = if (isSeries) meta?.episode else null,
+            episodeTitle = if (isSeries) meta?.episodeTitle else null,
             filename = file.name,
             videoSize = file.length(),
             startFromBeginning = startFromBeginning,

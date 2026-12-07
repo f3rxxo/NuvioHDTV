@@ -231,10 +231,10 @@ private fun naturalCompare(a: String, b: String): Int {
 
 /**
  * Local Files inside NuvioTV, built from the same rows as the settings screens. [onPlay] receives the
- * file with the name and pictures for its Continue Watching card.
+ * file with its TMDB metadata (if matched) and, without metadata, a still frame for its card.
  */
 @Composable
-fun KikoFilesScreen(onPlay: (file: File, name: String?, poster: String?, backdrop: String?) -> Unit) {
+fun KikoFilesScreen(onPlay: (file: File, meta: KikoMetadata.Meta?, frame: String?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var access by remember { mutableStateOf(hasAccess(context)) }
@@ -450,12 +450,7 @@ fun KikoFilesScreen(onPlay: (file: File, name: String?, poster: String?, backdro
                                                 withContext(Dispatchers.IO) { KikoPlayback.thumbnail(context, row.file) }
                                             } else null
                                             metaVersion++
-                                            onPlay(
-                                                row.file,
-                                                found?.cardName(),
-                                                found?.poster ?: frame,
-                                                found?.backdrop ?: found?.poster ?: frame
-                                            )
+                                            onPlay(row.file, found, frame)
                                         } finally {
                                             preparing = false
                                         }

@@ -141,9 +141,9 @@ jobs:
           nav = (
               "        rootComposable(com.nuvio.tv.kiko.KIKO_ROUTE) {\n"
               "            com.nuvio.tv.kiko.KikoFilesScreen(\n"
-              "                onPlay = { file, name, poster, backdrop ->\n"
+              "                onPlay = { file, meta, frame ->\n"
               "                    navController.navigate(\n"
-              "                        com.nuvio.tv.kiko.KikoPlayback.route(file = file, name = name, poster = poster, backdrop = backdrop)\n"
+              "                        com.nuvio.tv.kiko.KikoPlayback.route(file = file, meta = meta, poster = frame, backdrop = frame)\n"
               "                    )\n"
               "                }\n"
               "            )\n"
@@ -152,31 +152,54 @@ jobs:
           settings_route = "        rootComposable(Screen.Settings.route) {\n"
           cw_old = "                    is ContinueWatchingItem.InProgress -> Screen.Stream.createRoute(\n"
           cw_new = (
-              "                    is ContinueWatchingItem.InProgress -> if (com.nuvio.tv.kiko.KikoPlayback.isLocal(item.progress.contentId)) {\n"
-              "                        com.nuvio.tv.kiko.KikoPlayback.route(\n"
-              "                            file = com.nuvio.tv.kiko.KikoPlayback.fileFor(item.progress.contentId),\n"
-              "                            name = item.progress.name,\n"
-              "                            poster = item.progress.poster,\n"
-              "                            backdrop = item.progress.backdrop,\n"
-              "                            startFromBeginning = startFromBeginning,\n"
-              "                            returnToHome = true\n"
-              "                        )\n"
-              "                    } else Screen.Stream.createRoute(\n"
+              "                    is ContinueWatchingItem.InProgress -> com.nuvio.tv.kiko.KikoPlayback.localRoute(\n"
+              "                        contentId = item.progress.contentId,\n"
+              "                        season = item.progress.season,\n"
+              "                        episode = item.progress.episode,\n"
+              "                        name = item.progress.name,\n"
+              "                        poster = item.progress.poster,\n"
+              "                        backdrop = item.progress.backdrop,\n"
+              "                        startFromBeginning = startFromBeginning,\n"
+              "                        returnToHome = true\n"
+              "                    ) ?: Screen.Stream.createRoute(\n"
+          )
+          nx_old = "                    is ContinueWatchingItem.NextUp -> Screen.Stream.createRoute(\n"
+          nx_new = (
+              "                    is ContinueWatchingItem.NextUp -> com.nuvio.tv.kiko.KikoPlayback.localRoute(\n"
+              "                        contentId = item.info.contentId,\n"
+              "                        season = item.info.season,\n"
+              "                        episode = item.info.episode,\n"
+              "                        name = item.info.name,\n"
+              "                        poster = item.info.poster,\n"
+              "                        backdrop = item.info.thumbnail ?: item.info.backdrop,\n"
+              "                        startFromBeginning = true,\n"
+              "                        returnToHome = true\n"
+              "                    ) ?: Screen.Stream.createRoute(\n"
           )
           patch("app/src/main/java/com/nuvio/tv/ui/navigation/NuvioNavHost.kt", [
               (settings_route, nav + settings_route),
               (cw_old, cw_new),
+              (nx_old, nx_new),
+              ("    val context = LocalContext.current\n",
+               "    val context = LocalContext.current\n    com.nuvio.tv.kiko.KikoPlayback.attach(context)\n"),
           ])
 
           # A card for an unplugged drive is reported as unavailable instead of searching addons.
           can_old = "    is ContinueWatchingItem.InProgress -> canStream(\n"
           can_new = (
-              "    is ContinueWatchingItem.InProgress -> if (com.nuvio.tv.kiko.KikoPlayback.isLocal(item.progress.contentId)) {\n"
-              "        com.nuvio.tv.kiko.KikoPlayback.isAvailable(item.progress.contentId)\n"
-              "    } else canStream(\n"
+              "    is ContinueWatchingItem.InProgress -> com.nuvio.tv.kiko.KikoPlayback.localAvailability(\n"
+              "        item.progress.contentId, item.progress.season, item.progress.episode\n"
+              "    ) ?: canStream(\n"
+          )
+          nu_old = "    is ContinueWatchingItem.NextUp -> canStream(\n"
+          nu_new = (
+              "    is ContinueWatchingItem.NextUp -> com.nuvio.tv.kiko.KikoPlayback.localAvailability(\n"
+              "        item.info.contentId, item.info.season, item.info.episode\n"
+              "    ) ?: canStream(\n"
           )
           patch("app/src/main/java/com/nuvio/tv/ui/components/PlaybackAvailabilityProvider.kt", [
               (can_old, can_new),
+              (nu_old, nu_new),
           ])
 
           # Sidebar entry.
