@@ -85,6 +85,19 @@ object KikoMetadata {
 
     val hasKey: Boolean get() = BuildConfig.TMDB_API_KEY.isNotBlank()
 
+    /** Why the last scan could not match everything, for the scan message. */
+    @Volatile
+    var lastError: String? = null
+
+    @Volatile
+    var lastScanFailed = 0
+
+    @Volatile
+    var lastScanUnmatched = 0
+
+    @Volatile
+    var lastScanFound = 0
+
     // ---------- library folder ----------
 
     fun root(context: Context): File? {
@@ -230,14 +243,24 @@ object KikoMetadata {
         val lookup = Lookup()
         var matched = 0
         var done = 0
+        var failed = 0
+        var unmatched = 0
+        lastError = null
+        lastScanFound = pending.size
         onProgress(0, todo.size, 0)
         for (file in todo) {
             if (!isActive()) break
-            val meta = lookup(file, lookup)
-            if (meta != null) {
-                put(context, file, meta)
-                if (meta.matched) matched++
+            val meta = try { lookup(file, lookup) } catch (e: Exception) {
+                lastError = e.javaClass.simpleName + ": " + (e.message ?: "")
+                null
             }
+            if (meta == null) failed++
+            else {
+                put(context, file, meta)
+                if (meta.matched) matched++ else unmatched++
+            }
+            lastScanFailed = failed
+            lastScanUnmatched = unmatched
             done++
             if (done % 10 == 0) flush(context)
             onProgress(done, todo.size, matched)
@@ -347,9 +370,12 @@ object KikoMetadata {
         return try {
             connection.connectTimeout = 8000
             connection.readTimeout = 8000
-            if (connection.responseCode != 200) null
-            else JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        } catch (_: Exception) {
+            if (connection.responseCode != 200) {
+                lastError = "TMDB answered HTTP ${connection.responseCode}"
+                null
+            } else JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+        } catch (e: Exception) {
+            lastError = e.javaClass.simpleName + ": " + (e.message ?: "")
             null
         } finally {
             connection.disconnect()

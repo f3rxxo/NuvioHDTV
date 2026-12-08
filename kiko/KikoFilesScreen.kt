@@ -305,7 +305,9 @@ fun KikoFilesScreen(onPlay: (file: File, meta: KikoMetadata.Meta?, frame: String
                         isActive = { true }
                     )
                 }
-                scanText = "Done: $matched new titles matched"
+                scanText = "Done: ${KikoMetadata.lastScanFound} videos found, $matched matched, " +
+                    "${KikoMetadata.lastScanUnmatched} not recognised, ${KikoMetadata.lastScanFailed} failed" +
+                    (KikoMetadata.lastError?.let { " ($it)" } ?: "")
             } catch (e: Exception) {
                 scanText = "Scan stopped: " + (e.message ?: e.javaClass.simpleName)
             } finally {
