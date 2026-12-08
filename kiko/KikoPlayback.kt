@@ -28,6 +28,7 @@ object KikoPlayback {
     /** Called once from the navigation host so Continue Watching cards can find local files. */
     fun attach(context: Context) {
         appContext = context.applicationContext
+        KikoServer.start(context.applicationContext)
     }
 
     fun contentId(file: File): String =

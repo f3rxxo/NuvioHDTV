@@ -139,6 +139,31 @@ object KikoMetadata {
         return null
     }
 
+    class Entry(val file: File, val meta: Meta)
+
+    /** Every matched title whose file can be read right now. A drive that is unplugged contributes nothing. */
+    @Synchronized
+    fun entries(context: Context): List<Entry> {
+        ensureLoaded(context)
+        val out = ArrayList<Entry>()
+        for ((path, meta) in cache) {
+            if (!meta.matched || meta.imdbId == null) continue
+            val file = File(path)
+            if (file.isFile && file.canRead()) out.add(Entry(file, meta))
+        }
+        return out
+    }
+
+    /** Forgets cached files below [root] that no longer exist, once [root] itself is readable. */
+    @Synchronized
+    private fun prune(context: Context, root: File) {
+        ensureLoaded(context)
+        if (!root.isDirectory || root.listFiles() == null) return
+        val prefix = root.absolutePath.trimEnd('/') + "/"
+        val gone = cache.keys.filter { it.startsWith(prefix) && !File(it).exists() }
+        for (key in gone) cache.remove(key)
+    }
+
     @Synchronized
     private fun put(context: Context, file: File, meta: Meta) {
         ensureLoaded(context)
@@ -198,6 +223,7 @@ object KikoMetadata {
         isActive: () -> Boolean
     ): Int {
         if (!hasKey) return 0
+        prune(context, root)
         val pending = ArrayList<File>()
         collectVideos(root, 0, pending)
         val todo = pending.filter { !isKnown(context, it) }
