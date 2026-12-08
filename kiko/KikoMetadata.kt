@@ -98,6 +98,9 @@ object KikoMetadata {
     @Volatile
     var lastScanFound = 0
 
+    @Volatile
+    var lastScanKnown = 0
+
     // ---------- library folder ----------
 
     fun root(context: Context): File? {
@@ -200,7 +203,8 @@ object KikoMetadata {
     @Synchronized
     private fun isKnown(context: Context, file: File): Boolean {
         ensureLoaded(context)
-        return cache[file.absolutePath]?.matched == true
+        // A match without an IMDb id is looked up again: the Home rows and Continue Watching need the id.
+        return cache[file.absolutePath]?.let { it.matched && it.imdbId != null } == true
     }
 
     /**
@@ -208,7 +212,8 @@ object KikoMetadata {
      * network after a few seconds so playback is never held up for long.
      */
     fun getOrLookup(context: Context, file: File): Meta? {
-        cached(context, file)?.let { return it }
+        val old = cached(context, file)
+        if (old != null && (old.imdbId != null || !hasKey)) return old
         if (!hasKey) return null
         val executor = Executors.newSingleThreadExecutor()
         return try {
@@ -218,9 +223,9 @@ object KikoMetadata {
                 put(context, file, meta)
                 flush(context)
             }
-            meta?.takeIf { it.matched }
+            meta?.takeIf { it.matched } ?: old
         } catch (_: Exception) {
-            null
+            old
         } finally {
             executor.shutdown()
         }
@@ -247,6 +252,7 @@ object KikoMetadata {
         var unmatched = 0
         lastError = null
         lastScanFound = pending.size
+        lastScanKnown = pending.size - todo.size
         onProgress(0, todo.size, 0)
         for (file in todo) {
             if (!isActive()) break
